@@ -12,7 +12,8 @@ python3 linux_audit.py -H hosts.txt -o audit.xlsx --plan-out plan.json
 ```
 
 - **Schema:** `linux-audit.remediation-plan`
-- **Version:** `1.0`
+- **Version:** `1.1` (1.1 added `complete`, `facts.firewall_state`, `summary.hosts_partial`
+  and `packages.yum`; nothing was removed)
 
 ## Contract
 
@@ -36,7 +37,7 @@ Consumers **must**:
 | `generated` | string | ISO 8601 with timezone offset. |
 | `generator` | object | `{tool, version, build}`. |
 | `notes` | string[] | Caveats that travel with the data (heuristic checks, stale package cache, etc.). |
-| `summary` | object | `hosts_total`, `hosts_ok`, `hosts_failed`, `remediation_items`, `auto_applicable`, `needs_human`. |
+| `summary` | object | `hosts_total`, `hosts_ok`, `hosts_partial`, `hosts_failed`, `remediation_items`, `auto_applicable`, `needs_human`. |
 | `hosts` | object[] | One entry per reachable host. |
 | `unreachable` | object[] | `{host, error}` for hosts that failed; keeps the fleet view complete. |
 
@@ -47,6 +48,7 @@ Consumers **must**:
 | `host` | string | The connection target as given in the host list. |
 | `hostname` | string | FQDN as reported by the host itself. |
 | `reachable` | bool | Always `true` in `hosts[]`. |
+| `complete` | bool | `false`: the collection broke off. Checks without data are `N/A` and produce no item, so a short list does not mean a healthy host. |
 | `facts` | object | See below. |
 | `counts` | object | `cis_pass/fail/warn`, `findings_high/medium/low`, `remediation_items`, `auto_applicable`, `needs_human`. |
 | `remediation` | object[] | Actionable items. **Only CIS `FAIL` and `WARN` produce entries.** |
@@ -57,6 +59,7 @@ Consumers **must**:
 `distro`, `os_family` (`debian`\|`rhel`\|`suse`\|`unknown`), `kernel`, `arch`,
 `package_manager` (`apt`\|`dnf`\|`yum`\|`null`), `ips[]`, `uptime`,
 `reboot_required` (bool), `selinux`, `apparmor`, `firewall_active` (bool),
+`firewall_state` (`active`\|`partial`\|`inactive`\|`unknown`),
 `package_count`, `updates_pending`, `updates_security`.
 
 `os_family` and `package_manager` are what an executor should branch on — never
@@ -101,8 +104,8 @@ parse `distro`.
 | `sysctl` | `key`, `value` | Set at runtime **and** persist in `/etc/sysctl.d/`. |
 | `file_mode` | `path`, `mode`, `owner`, `group` | Fix ownership/permissions. `group: null` = preserve existing (distro-dependent). |
 | `login_defs` | `key`, `value` | Set in `/etc/login.defs`. Affects new accounts only. |
-| `package_remove` | `packages[]` | Remove packages. Resolved per host at plan time. |
-| `package_install` | `packages{apt[],dnf[]}` | Install; pick the list by `facts.package_manager`. |
+| `package_remove` | `packages[]` | Remove packages. Resolved per host at plan time, always from the fixed list of check 2.3. Disruptive: `nis`, `xinetd` or `tftp-server` may be in use. |
+| `package_install` | `packages{apt[],dnf[],yum[]}`, optional `note` | Install; pick the list by `facts.package_manager`. |
 | `package_update` | `security_only: true` | Apply security updates. |
 | `service_enable` | `unit`, optional `note` | Enable/start a unit. `a\|b` = alternatives; choose by family. |
 | `reboot` | — | Reboot required. |

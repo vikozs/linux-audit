@@ -87,6 +87,17 @@ For each host the tool runs (conceptually):
 
 The collector only **reads** state (it never changes configuration, and does not run
 `apt update`/repo refresh). Update counts reflect each host's existing package cache.
+With password sudo the script itself is staged in a private file in `/dev/shm` (or
+`/tmp`) and removed afterwards.
+
+**No data is never a PASS.** A check whose data could not be collected is `N/A`: a
+missing tool, no root rights, no package cache, a repository without security
+advisories, or a collection that broke off. Such a host is marked `[PART]` and listed on
+the Errors sheet.
+
+**The firewall check** passes only when input is denied by default (ufw or firewalld
+running, or an input chain with a drop policy or a final drop/reject). Rules without a
+default deny give `WARN`. The number of rules is not used: Docker alone adds a dozen.
 
 ## Requirements
 
@@ -97,7 +108,7 @@ The collector only **reads** state (it never changes configuration, and does not
 - The system `ssh` client
 - `sshpass` — **only** if you use password SSH login (`--ask-ssh-pass`)
 
-**On each target:** a POSIX shell and standard tools (`ip`/`ss`/`df`/`systemctl`/
+**On each target:** `bash` and standard tools (`ip`/`ss`/`df`/`systemctl`/
 `getenforce`/`dpkg`/`rpm`, etc.). Every probe is guarded, so missing tools are skipped
 rather than fatal. The audited account must be able to `sudo` (password or passwordless).
 
@@ -123,7 +134,7 @@ linux-audit --help
 python3 linux_audit.py -H hosts.txt -o audit.xlsx
 
 # password SSH login + sudo with the same password (one prompt)
-python3 linux_audit.py -H hosts.txt -u sa.vko --ask-ssh-pass --sudo-pass-same-as-ssh -o audit.xlsx
+python3 linux_audit.py -H hosts.txt -u admin --ask-ssh-pass --sudo-pass-same-as-ssh -o audit.xlsx
 ```
 
 Copy `hosts.example.txt` to `hosts.txt` and edit it first.
@@ -168,13 +179,21 @@ never on the command line or in the process list. One prompt is reused for all h
 | `--ask-ssh-pass` | Password SSH login via `sshpass` (prompt) |
 | `--ssh-pass-env VAR` | Read SSH password from an env var |
 | `--ssh-opt OPT` | Extra `ssh -o` option, repeatable (e.g. `--ssh-opt ProxyJump=bastion`) |
-| `--host-key-checking VAL` | `StrictHostKeyChecking` value (default `accept-new`) |
+| `--host-key-checking VAL` | `StrictHostKeyChecking` value. Default: what your ssh config says for that host, otherwise `accept-new` |
 | `--connect-timeout N` | SSH connect timeout, seconds (default 10) |
-| `--cmd-timeout N` | Per-host command timeout, seconds (default 120) |
+| `--cmd-timeout N` | Per-host command timeout, seconds (default 120; `--deep` adds 200) |
 | `--workers N` | Parallel hosts (default 8) |
-| `--deep` | Also scan SUID/SGID and world-writable files (slower) |
+| `--deep` | Also list SUID/SGID and world-writable files on the Deep Scan sheet (slower) |
 | `--packages / --no-packages` | Full installed-package inventory (default on) |
 | `--host-tabs / --no-host-tabs` | Per-host detail tabs (default on) |
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | every host was audited (findings do not change this) |
+| 2 | bad command line, or a file could not be read or written |
+| 3 | at least one host failed or was audited only in part |
 
 ## Host list format
 
@@ -187,7 +206,8 @@ admin@db01.example.com
 bastion.example.com        # inline comments allowed
 ```
 
-Accepted forms: `host`, `user@host`, `host:port`, `user@host:port`. The `-u` default
+Accepted forms: `host`, `user@host`, `host:port`, `user@host:port`, and
+`[fd00::1]:2222` for IPv6 with a port. A host listed twice is audited once. The `-u` default
 user applies to lines without an explicit `user@`.
 
 ## Output workbook
@@ -204,9 +224,10 @@ user applies to lines without an explicit `user@`.
 | **Software Versions** | Versions of detected common daemons |
 | **Installed Packages** | Full package inventory (omit with `--no-packages`) |
 | **Users & Auth** | Login-capable/privileged accounts, UID 0, sudo, password state |
+| **Deep Scan** | SUID/SGID and world-writable files (only with `--deep`) |
 | **SSH Config** | Effective `sshd` hardening settings |
 | **&lt;hostname&gt;** tabs | One posture tab per host (omit with `--no-host-tabs`) |
-| **Errors** | Unreachable/failed hosts and the reason |
+| **Errors** | Hosts that failed or were audited only in part, and the reason |
 
 > The CIS checks are heuristic, benchmark-style checks derived from collected data —
 > useful as a hardening baseline, not a substitute for a certified CIS-CAT scan.
@@ -218,14 +239,18 @@ After each run the reachable hosts are written to `active_hosts.txt` (change wit
 distro are trailing comments — so you can feed it straight back in:
 
 ```
-# Active hosts as of 2026-07-09 12:00:00 — 78 reachable, 3 unreachable
-eu-west2.kosir.loc              # 192.168.101.168  Red Hat Enterprise Linux 9.3 (Plow)
+# Active hosts as of 2026-07-09 12:00:00: 78 reachable, 3 unreachable
+web01.example.com              # 192.168.101.168  Red Hat Enterprise Linux 9.3 (Plow)
 ...
 ```
 
 ```bash
-python3 linux_audit.py -H active_hosts.txt -u sa.vko --ask-ssh-pass --sudo-pass-same-as-ssh
+python3 linux_audit.py -H active_hosts.txt -u admin --ask-ssh-pass --sudo-pass-same-as-ssh
 ```
+
+A run never writes over the host list it was started with, and writes no file when no
+host answers, so a network outage cannot empty your list. Use `--active-out` with
+another name to get a new list from such a run.
 
 ## Remediation plan (optional)
 
@@ -280,9 +305,15 @@ Full contract, action types and a worked consumer example:
   share reports accordingly.
 - **Credential handling.** Passwords come from a prompt or env var and are passed via
   stdin — never on the command line.
-- **Host keys.** Default `StrictHostKeyChecking=accept-new` adds new keys and refuses
-  changed ones. On a trusted internal network with rebuilt/cloned hosts you may prefer
-  `--host-key-checking no --ssh-opt UserKnownHostsFile=/dev/null`.
+- **Host keys.** The value in your ssh config wins. Without one the tool uses
+  `StrictHostKeyChecking=accept-new`, which adds new keys and refuses changed ones. When
+  hosts are rebuilt often, remove the old key (`ssh-keygen -R host`), use a separate
+  known hosts file (`--ssh-opt UserKnownHostsFile=fleet_known_hosts`) filled from a
+  trusted source, or sign host keys with an SSH CA. Do not switch the check off together
+  with password login: whoever answers in place of a host then gets the password, and
+  with `--sudo-pass-same-as-ssh` also sudo on the whole fleet. The tool warns about it.
+- **File rights.** The report, the plan and the active-hosts file are created readable by
+  you only (mode 0600).
 - **Formula-injection safe.** All cell text that could be read as a formula is written
   as text, so a compromised host cannot plant a payload that executes when the report
   is opened.
