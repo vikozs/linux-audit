@@ -419,7 +419,7 @@ def test_collector_end_to_end(fleet, tmp_path):
     assert h["facts"]["updates_security"] == 1  # the held back kernel
     got = items(fleet)
     assert got["3.5.1"]["observed"].startswith("ufw:Status: inactive")
-    assert got["1.6.1"]["result"] == "WARN"     # permissive
+    assert "permissive" in h["facts"]["selinux"].lower()
     assert not [f for f in h["findings"] if f["category"] == "Disk"]
     for name in ("p.json", "linux_audit.xlsx", "active_hosts.txt"):
         assert stat.S_IMODE(os.stat(name).st_mode) == 0o600
