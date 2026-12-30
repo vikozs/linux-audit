@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+
+# Generated reports and host lists describe your infrastructure: never commit them
+*.xlsx
+!examples/*.xlsx
+/*.json
+/hosts.txt
+/active_hosts*.txt
